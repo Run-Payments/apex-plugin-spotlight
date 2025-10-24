@@ -115,13 +115,17 @@ apex.da.apexSpotlight = {
       gShowProcessing: false,
       gPlaceHolderIcon: 'a-Icon icon-search',
       gWaitSpinner$: null,
+      gSearchDebounceTimer: null,
+      gSearchDebounceDelay: 300,
       /**
        * Get JSON containing data for spotlight search entries from DB
        * @param {function} callback
+       * @param {string} searchKeyword - Optional search keyword for server-side filtering
        */
-      getSpotlightData: function(callback) {
+      getSpotlightData: function(callback, searchKeyword) {
         var cacheData;
-        if (apexSpotlight.gEnableDataCache) {
+        // Only use cache if no search keyword is provided
+        if (!searchKeyword && apexSpotlight.gEnableDataCache) {
           cacheData = apexSpotlight.getSpotlightDataSessionStorage();
           if (cacheData) {
             callback(JSON.parse(cacheData));
@@ -132,13 +136,14 @@ apex.da.apexSpotlight = {
           apexSpotlight.showWaitSpinner();
           apex.server.plugin(apexSpotlight.gAjaxIdentifier, {
             pageItems: apexSpotlight.gSubmitItemsArray,
-            x01: 'GET_DATA'
+            x01: searchKeyword || 'GET_DATA'
           }, {
             dataType: 'json',
             success: function(data) {
               apex.event.trigger('body', 'apexspotlight-ajax-success', data);
               apex.debug.log("apexSpotlight.getSpotlightData AJAX Success", data);
-              if (apexSpotlight.gEnableDataCache) {
+              // Only cache when no search keyword
+              if (!searchKeyword && apexSpotlight.gEnableDataCache) {
                 apexSpotlight.setSpotlightDataSessionStorage(JSON.stringify(data));
               }
               apexSpotlight.hideWaitSpinner();
@@ -767,7 +772,7 @@ apex.da.apexSpotlight = {
         return formatNavResults(apexSpotlight.resultsAddOns(navResults));
       },
       /**
-       * Search
+       * Search - Now performs server-side search with debouncing
        * @param {string} k
        */
       search: function(k) {
@@ -775,30 +780,92 @@ apex.da.apexSpotlight = {
         // store keywords
         apexSpotlight.gKeywords = k.trim();
 
-        var words = apexSpotlight.gKeywords.split(' '),
-          res$ = $(apexSpotlight.DOT + apexSpotlight.SP_RESULTS),
-          patterns = [],
-          navOuput,
-          i;
-        for (i = 0; i < words.length; i++) {
-          // store keys in array to support space in keywords for navigation entries,
-          // e.g. 'sta f' finds 'Static Application Files'
-          patterns.push(new RegExp(apex.util.escapeRegExp(words[i]), 'gi'));
+        // Clear existing debounce timer
+        if (apexSpotlight.gSearchDebounceTimer) {
+          clearTimeout(apexSpotlight.gSearchDebounceTimer);
         }
 
-        navOuput = apexSpotlight.searchNav(patterns);
+        // Set up new debounce timer
+        apexSpotlight.gSearchDebounceTimer = setTimeout(function() {
+          // Perform server-side search
+          apexSpotlight.getSpotlightData(function(data) {
+            // Process the returned data
+            apexSpotlight.gSearchIndex = $.grep(data, function(e) {
+              return e.s == false;
+            });
+            
+            // Format and display results
+            var navOutput = apexSpotlight.formatSearchResults(apexSpotlight.gSearchIndex);
+            
+            $('#' + apexSpotlight.SP_LIST)
+              .html(navOutput)
+              .find('li')
+              .each(function(i) {
+                var that$ = $(this);
+                that$
+                  .find(apexSpotlight.DOT + apexSpotlight.SP_RESULT_LABEL)
+                  .attr('id', PREFIX_ENTRY + i); // for accessibility
+              })
+              .first()
+              .addClass(apexSpotlight.SP_ACTIVE);
+            
+            apexSpotlight.handleAriaAttr();
+          }, apexSpotlight.gKeywords); // Pass search keyword for server-side filtering
+        }, apexSpotlight.gSearchDebounceDelay);
+      },
+      /**
+       * Format search results for display
+       * @param {array} results
+       */
+      formatSearchResults: function(results) {
+        var out = '',
+          i,
+          item,
+          type,
+          shortcut,
+          icon,
+          iconColor,
+          isStatic,
+          entry = {};
 
-        $('#' + apexSpotlight.SP_LIST)
-          .html(navOuput)
-          .find('li')
-          .each(function(i) {
-            var that$ = $(this);
-            that$
-              .find(apexSpotlight.DOT + apexSpotlight.SP_RESULT_LABEL)
-              .attr('id', PREFIX_ENTRY + i); // for accessibility
-          })
-          .first()
-          .addClass(apexSpotlight.SP_ACTIVE);
+        if (results.length > apexSpotlight.gMaxNavResult) {
+          results.length = apexSpotlight.gMaxNavResult;
+        }
+
+        // Add static entries (in-page search, etc.) to results
+        var fullResults = apexSpotlight.resultsAddOns(results);
+        
+        for (i = 0; i < fullResults.length; i++) {
+          item = fullResults[i];
+          
+          shortcut = item.shortcut;
+          type = item.t || apexSpotlight.URL_TYPES.redirect;
+          icon = item.i || apexSpotlight.ICONS.search;
+          isStatic = item.s || false;
+          iconColor = null;
+          
+          if (item.ic && item.ic !== 'DEFAULT') {
+            iconColor = item.ic;
+          }
+
+          entry = {
+            title: item.n,
+            desc: item.d,
+            url: item.u,
+            icon: icon,
+            iconColor: iconColor,
+            type: type,
+            static: isStatic
+          };
+
+          if (shortcut) {
+            entry.shortcut = shortcut;
+          }
+
+          out = out + apexSpotlight.getMarkup(entry);
+        }
+        
+        return out;
       },
       /**
        * Creates the spotlight dialog markup
@@ -923,6 +990,10 @@ apex.da.apexSpotlight = {
                 len = v.length;
 
               if (len === 0) {
+                // Clear any pending search
+                if (apexSpotlight.gSearchDebounceTimer) {
+                  clearTimeout(apexSpotlight.gSearchDebounceTimer);
+                }
                 apexSpotlight.resetSpotlight(); // clears everything when keyword is removed.
               } else if (len > 1 || !isNaN(v)) {
                 // search requires more than one character, or it is a number.
@@ -1135,15 +1206,14 @@ apex.da.apexSpotlight = {
         } else {
           apexSpotlight.createSpotlightDialog(apexSpotlight.gPlaceholderText);
           openDialog();
+          // Only load static entries on initial load, dynamic entries will be fetched via server-side search
           apexSpotlight.getSpotlightData(function(data) {
-            apexSpotlight.gSearchIndex = $.grep(data, function(e) {
-              return e.s == false;
-            });
+            apexSpotlight.gSearchIndex = [];  // Empty initially, will be populated by server-side search
             apexSpotlight.gStaticIndex = $.grep(data, function(e) {
               return e.s == true;
             });
             apex.event.trigger('body', 'apexspotlight-get-data', data);
-          });
+          }, ''); // Pass empty string to get only static entries
         }
         focusElement = pFocusElement; // could be useful for shortcuts added by apex.action
       },

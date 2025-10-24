@@ -243,7 +243,18 @@ CREATE OR REPLACE PACKAGE BODY apexspotlight_plg_pkg IS
       l_link                  VARCHAR2(4000);
       l_icon                  VARCHAR2(4000);
       l_icon_color            VARCHAR2(4000);
+      l_search_keyword        VARCHAR2(1000);
     BEGIN
+      -- Get search keyword from g_x01 if it's not 'GET_DATA'
+      IF apex_application.g_x01 != 'GET_DATA' AND apex_application.g_x01 IS NOT NULL THEN
+        l_search_keyword := apex_application.g_x01;
+        -- Set bind variable for use in SQL query
+        apex_util.set_session_state('SPOTLIGHT_SEARCH', l_search_keyword);
+      ELSE
+        -- Clear the bind variable if no search keyword
+        apex_util.set_session_state('SPOTLIGHT_SEARCH', NULL);
+      END IF;
+      
       -- Data Types of SQL Source Columns
       l_data_type_list(1) := apex_plugin_util.c_data_type_varchar2;
       l_data_type_list(2) := apex_plugin_util.c_data_type_varchar2;
@@ -364,15 +375,15 @@ CREATE OR REPLACE PACKAGE BODY apexspotlight_plg_pkg IS
   BEGIN
     -- Check request type in X01
     l_request_type := apex_application.g_x01;
-    -- GET_DATA Request
-    IF l_request_type = 'GET_DATA' THEN
-      exec_get_data_request(p_dynamic_action => p_dynamic_action,
-                            p_plugin         => p_plugin);
-      -- GET_URL Request
-    ELSIF l_request_type = 'GET_URL' THEN
+    -- GET_URL Request
+    IF l_request_type = 'GET_URL' THEN
       exec_get_url_request(p_dynamic_action => p_dynamic_action,
                            p_plugin         => p_plugin);
-      --
+    -- GET_DATA Request or search keyword
+    ELSE
+      -- This handles both 'GET_DATA' and search keywords
+      exec_get_data_request(p_dynamic_action => p_dynamic_action,
+                            p_plugin         => p_plugin);
     END IF;
     --
     RETURN l_result;
